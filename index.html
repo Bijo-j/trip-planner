@@ -94,6 +94,8 @@ nav button.on{color:var(--accent)}
 .disc{font-size:11.5px;color:var(--muted);margin-top:10px}
 /* ---- Trips ---- */
 .seg.s3{grid-template-columns:repeat(3,1fr)}
+.seg.s4{grid-template-columns:repeat(4,1fr)}
+.seg.s4 button{font-size:13px;padding:10px 2px}
 .tag.run{background:var(--notice-bg);color:var(--ink)}
 .tcard{cursor:pointer}
 .tcard .stats{margin-top:10px}
@@ -131,6 +133,11 @@ nav button.on{color:var(--accent)}
 <div class="toast" id="toast"></div>
 
 <script>
+/* ===== PASTE YOUR FIREBASE SETTINGS HERE (see setup guide). Leave as is to use without login. ===== */
+window.FIREBASE_CONFIG={apiKey:"AIzaSyBEbOGek-kMx3rtC7JGkr4v94DN0EopYwI",authDomain:"trip-planner-a4f3a.firebaseapp.com",projectId:"trip-planner-a4f3a",appId:"1:221712340623:web:9e66e7764a4a5f424c42fa"};
+</script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
+<script>
 /* ---------- Theme ---------- */
 const THEME_KEY='budget-theme';
 function currentTheme(){
@@ -154,16 +161,24 @@ document.documentElement.setAttribute('data-theme',currentTheme());
 
 /* ---------- Storage & helpers ---------- */
 const KEY='trip-planner-v1';
-let S=load();
+const CLOUD=!/PASTE/.test((window.FIREBASE_CONFIG||{}).apiKey||'PASTE');
+let S=CLOUD?{trips:[]}:load();
 function load(){ try{ const d=JSON.parse(localStorage.getItem(KEY)); if(d&&Array.isArray(d.trips)) return d; }catch(e){} return {trips:[]}; }
-function save(){ try{ localStorage.setItem(KEY,JSON.stringify(S)); }catch(e){ toast('Could not save. Check browser storage settings.'); } }
+function save(){
+  if(!CLOUD){ try{ localStorage.setItem(KEY,JSON.stringify(S)); }catch(e){ toast('Could not save. Check browser storage settings.'); } return; }
+  if(typeof user==='undefined'||!user||!window.FB) return;
+  const ids=new Set();
+  S.trips.forEach(t=>{ ids.add(String(t.id)); const j=JSON.stringify(t);
+    if(cache[t.id]!==j){ cache[t.id]=j; FB.saveTrip(user.uid,t).catch(e=>toast('Sync problem: '+(e.code||''),3000));
+      if(t.shareId) FB.saveShared(user.uid,t.shareId,pub(t)).catch(()=>{}); } });
+  Object.keys(cache).forEach(id=>{ if(!ids.has(id)){ delete cache[id]; FB.delTrip(id).catch(()=>{}); } });
+}
 const MONTHS=['January','February','March','April','May','June','July','August','September','October','November','December'];
 const $=s=>document.querySelector(s);
 const inr=n=>'₹'+Math.round(n||0).toLocaleString('en-IN');
 const esc=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const pad=n=>String(n).padStart(2,'0');
 function toast(t,ms){ const e=$('#toast'); e.textContent=t; e.classList.add('show'); clearTimeout(toast.t); toast.t=setTimeout(()=>e.classList.remove('show'),ms||1800); }
-function render(){ $('#app').innerHTML = viewTrips() + (getTrip()? '' : backupCard()); }
 
 /* ---------- Backup ---------- */
 function backupCard(){
@@ -267,11 +282,12 @@ function tripDetail(t){
     <span class="tag ${done?'ok':'run'}">${done?'Completed ✓':'Ongoing'}</span></div>
     <h2 style="margin:0;font-size:21px">🧳 ${esc(t.name)}</h2>
     <div class="muted" style="margin-bottom:12px">${esc(fmtD(t.start))}${t.end?' to '+esc(fmtD(t.end)):''} · ${c.n} ${c.n===1?'person':'people'}</div>`;
-  const seg=`<div class="seg s3" style="margin-bottom:14px">
+  const seg=`<div class="seg s4" style="margin-bottom:14px">
     <button class="${tripTab==='exp'?'on':''}" onclick="setTTab('exp')">Expenses</button>
     <button class="${tripTab==='mem'?'on':''}" onclick="setTTab('mem')">People</button>
+    <button class="${tripTab==='plc'?'on':''}" onclick="setTTab('plc')">Places</button>
     <button class="${tripTab==='sum'?'on':''}" onclick="setTTab('sum')">Summary</button></div>`;
-  const body = tripTab==='exp'? tExpTab(t,c) : tripTab==='mem'? tMemTab(t,c) : tSumTab(t,c);
+  const body = tripTab==='exp'? tExpTab(t,c) : tripTab==='mem'? tMemTab(t,c) : tripTab==='plc'? tPlaceTab(t) : tSumTab(t,c);
   return head+hero+seg+body;
 }
 
@@ -339,7 +355,7 @@ function tMemTab(t,c){
       ${done?'':`<div class="row" style="margin-top:10px"><input id="ma${m.id}" type="number" inputmode="decimal" min="0" placeholder="Add more money (₹)">
       <button class="btn small" style="white-space:nowrap" onclick="addContrib(${m.id})">+ Add</button></div>
       <button class="del" style="font-size:13px;padding:8px 0 0" onclick="delMember(${m.id})">Remove ${esc(m.name)}</button>`}</div>`; }).join('');
-  return form + (cards || `<div class="card empty">No people added yet.</div>`);
+  return form + (done?'':importCard()) + (cards || `<div class="card empty">No people added yet.</div>`);
 }
 function addMember(){
   const t=getTrip(); if(!t) return;
@@ -369,16 +385,20 @@ function delMember(mid){
 function resText(net){ if(Math.abs(net)<1) return 'settled ✅'; return net>0? 'gets back '+inr(net) : 'needs to pay '+inr(-net); }
 function tripMsg(t,m){
   const c=tCalc(t), done=t.status==='done', L=[];
-  if(m) L.push('Hi '+m.name+',',''); 
+  if(m) L.push('Hi '+m.name+',','');
   L.push('*🧳 '+t.name+' – '+(done?'Final Expense Report':'Expense Update')+'*');
   const dr=t.start? fmtD(t.start)+(t.end?' to '+fmtD(t.end):'') : '';
   if(dr) L.push('📅 '+dr);
-  L.push('👥 People: '+c.n,'');
-  L.push('💰 Total collected: '+inr(c.collected));
-  L.push('🧾 Total spent: '+inr(c.spent));
-  L.push(c.balance<0? '⚠️ Short by: '+inr(-c.balance) : '✅ Balance left: '+inr(c.balance));
+  L.push('👥 People: '+c.n);
+  const g={}; t.expenses.forEach(e=>(g[e.date]=g[e.date]||[]).push(e));
+  const ds=Object.keys(g).sort();
+  if(ds.length){ L.push('','*📆 Date-wise expenses*');
+    ds.forEach(d=>{ L.push('','*'+fmtD(d)+'* – '+inr(g[d].reduce((s,e)=>s+e.amt,0)));
+      g[d].forEach(e=>L.push('  '+tcat(e).icon+' '+eName(e)+(e.note?' ('+e.note+')':'')+': '+inr(e.amt))); }); }
+  L.push('','━━━━━━━━━━━━','*📊 SUMMARY*','');
+  L.push('💰 Total collected: '+inr(c.collected),'🧾 Total spent: '+inr(c.spent),c.balance<0? '⚠️ Short by: '+inr(-c.balance) : '✅ Balance left: '+inr(c.balance));
   const bd=tBreak(t);
-  if(bd.length){ L.push('','*Expense details*'); bd.forEach(b=>L.push(b.icon+' '+b.name+': '+inr(b.v))); }
+  if(bd.length){ L.push('','*By category*'); bd.forEach(b=>L.push(b.icon+' '+b.name+': '+inr(b.v))); }
   if(c.n && c.spent>0) L.push('','*Per head share:* '+inr(c.share));
   L.push('');
   if(m){
@@ -418,7 +438,7 @@ function tSumTab(t,c){
     <button class="btn alt" onclick="copyTripMsg()">Copy report text</button>
     <p class="disc">WhatsApp opens one chat at a time. Tap a name, then press Send in WhatsApp, and come back for the next person.</p></div>`;
   const foot = done? `<button class="btn alt" onclick="reopenTrip()">Reopen trip</button>` : '';
-  return totals+breakHtml(t)+act+share+foot+`<button class="btn alt danger" onclick="delTrip()">Delete this trip</button>`;
+  return totals+dateWiseHtml(t)+breakHtml(t)+act+share+linkCard(t)+foot+`<button class="btn alt danger" onclick="delTrip()">Delete this trip</button>`;
 }
 function finishTrip(){
   if(!confirm('Mark this trip as completed? You can reopen it later.')) return;
@@ -427,6 +447,7 @@ function finishTrip(){
 function reopenTrip(){ const t=getTrip(); t.status='open'; save(); render(); toast('Trip reopened'); }
 function delTrip(){
   const t=getTrip(); if(!confirm('Delete "'+t.name+'" with all its data? This cannot be undone.')) return;
+  if(t.shareId&&window.FB) FB.delShared(t.shareId).catch(()=>{});
   S.trips=S.trips.filter(x=>x.id!==t.id); tripId=null; save(); render(); window.scrollTo(0,0);
 }
 function copyTripMsg(){
@@ -435,8 +456,221 @@ function copyTripMsg(){
   else toast('Copy is not supported on this browser');
 }
 
+/* ---------- Cloud login, sharing, places, Excel import ---------- */
+let fbReady=false, user=null, username='', authMode='in', unsub=null, cache={}, shared=null, pinLL=null;
+const VIEW=new URLSearchParams(location.search).get('v');
+const pub=t=>({...JSON.parse(JSON.stringify(t)),shareId:undefined,members:t.members.map(m=>({...m,phone:''}))});
+function onTripsSnap(snap){
+  const arr=snap.docs.map(d=>JSON.parse(d.data().json)).sort((a,b)=>a.id-b.id);
+  cache={}; arr.forEach(t=>cache[t.id]=JSON.stringify(t));
+  if(JSON.stringify(arr)!==JSON.stringify(S.trips)){ S.trips=arr; if(tripId&&!getTrip()) tripId=null; render(); }
+}
+window.addEventListener('fbready',()=>{
+  fbReady=true;
+  if(!window.FB){ render(); return; }
+  if(VIEW){ FB.onShared(VIEW,s=>{ shared=s.exists()?JSON.parse(s.data().json):false; render(); },()=>{ shared=false; render(); }); return; }
+  FB.onAuth(u=>{
+    user=u; if(unsub){ unsub(); unsub=null; }
+    if(u){ username=(u.email||'').split('@')[0]; unsub=FB.onTrips(u.uid,onTripsSnap); }
+    else { S.trips=[]; cache={}; tripId=null; }
+    render();
+  });
+});
+function authView(){
+  if(!fbReady) return `<div class="card empty">Connecting…</div>`;
+  if(!window.FB) return `<div class="card empty">Could not reach the login service. Check your internet and refresh.<br><span class="muted">${esc(window.FB_ERR||'')}</span></div>`;
+  const reg=authMode==='up';
+  return `<div class="card"><h2>${reg?'Create your account':'Login'}</h2>
+   <p class="muted" style="margin-top:0">${reg?'Choose any username and password. Use the same login on any phone or computer to see your trips.':'Login to see your trips on this device.'}</p>
+   <label for="lu">Username</label><input id="lu" autocapitalize="none" autocomplete="username" maxlength="20" placeholder="e.g. bijo123">
+   <label for="lp">Password</label><input id="lp" type="password" autocomplete="${reg?'new-password':'current-password'}" placeholder="At least 6 characters">
+   <button class="btn" onclick="doAuth()">${reg?'Create account':'Login'}</button>
+   <button class="btn alt" onclick="authMode='${reg?'in':'up'}';render()">${reg?'I already have an account':'New here? Create account'}</button>
+   <p class="disc">Remember your password. It cannot be recovered because no email is used.</p></div>`;
+}
+async function doAuth(){
+  const u=$('#lu').value.trim().toLowerCase(), p=$('#lp').value;
+  if(!/^[a-z0-9._-]{3,20}$/.test(u)){ toast('Username: 3-20 letters, numbers, . _ -',3000); return; }
+  if(p.length<6){ toast('Password needs at least 6 characters',3000); return; }
+  try{ await (authMode==='up'? FB.signUp(u,p) : FB.signIn(u,p)); }
+  catch(e){ const c=e.code||'';
+    toast(c.includes('email-already')?'That username is taken':c.includes('network')?'No internet connection':c.includes('operation-not-allowed')?'Enable Email/Password sign-in in Firebase':/credential|user-not-found|wrong-password/.test(c)?'Wrong username or password':'Login failed: '+c,3500); }
+}
+function userBar(){
+  if(!CLOUD) return getTrip()?'':`<div class="notice">☁️ Cloud login is not set up yet, so trips are saved only on this device. Follow the setup guide to enable login and sharing.</div>`;
+  return `<div class="row between" style="margin-bottom:12px"><span class="muted">👤 <b>${esc(username)}</b></span><button class="btn small alt" onclick="FB.signOut()">Log out</button></div>`;
+}
+function localTrips(){ try{ const d=JSON.parse(localStorage.getItem(KEY)); return (d&&d.trips)||[]; }catch(e){ return []; } }
+function importLocalCard(){
+  const l=localTrips(); if(!(CLOUD&&user&&l.length&&!getTrip())) return '';
+  return `<div class="card"><h2>Trips found on this device</h2><p class="muted" style="margin-top:0">${l.length} trip(s) were saved here before login. Add them to your account?</p><button class="btn" onclick="uploadLocal()">Upload to my account</button></div>`;
+}
+function uploadLocal(){
+  localTrips().forEach(t=>{ if(!S.trips.some(x=>x.id===t.id)) S.trips.push(t); });
+  try{ localStorage.removeItem(KEY); }catch(e){}
+  save(); render(); toast('Trips added to your account');
+}
+function render(){
+  const app=$('#app');
+  if(VIEW){ app.innerHTML=viewShared(); return; }
+  if(CLOUD&&!user){ app.innerHTML=authView(); return; }
+  app.innerHTML=userBar()+viewTrips()+(getTrip()?'':importLocalCard()+(CLOUD?'':backupCard()));
+}
+
+/* --- View-only page --- */
+const heroHtml=c=>`<div class="thero ${c.balance<0?'low':''}"><div class="g"><div><b>${inr(c.collected)}</b><span>Collected</span></div><div><b>${inr(c.spent)}</b><span>Spent</span></div><div><b class="bal">${inr(c.balance)}</b><span>${c.balance<0?'Short by':'Balance left'}</span></div></div></div>`;
+const settleRows=c=>c.rows.map(r=>{ const ok=Math.abs(r.net)<1;
+  return `<div class="alloc"><div><div class="n">${esc(r.m.name)}</div><div class="muted">Contributed ${inr(r.paid)} · Share ${inr(c.share)}</div></div><div class="amt ${ok?'':(r.net>0?'pos':'neg')}">${ok?'Settled ✓':(r.net>0?'Gets back<br>':'Needs to pay<br>')+inr(Math.abs(r.net))}</div></div>`; }).join('');
+function viewShared(){
+  if(!CLOUD) return `<div class="card empty">Sharing is not set up on this site yet.</div>`;
+  if(!fbReady||shared===null) return `<div class="card empty">Loading trip…</div>`;
+  if(!window.FB) return `<div class="card empty">Could not connect. Check your internet and refresh.</div>`;
+  if(shared===false) return `<div class="card empty">This link is not available. The owner may have stopped sharing.</div>`;
+  const t=shared, c=tCalc(t), pl=t.places||[];
+  return `<div class="notice">👀 View only. This page updates live when the organiser adds expenses.</div>
+   <h2 style="margin:0;font-size:21px">🧳 ${esc(t.name)}</h2>
+   <div class="muted" style="margin-bottom:12px">${esc(fmtD(t.start))}${t.end?' to '+esc(fmtD(t.end)):''} · ${c.n} people${t.status==='done'?' · Completed ✓':''}</div>
+   ${heroHtml(c)}${dateWiseHtml(t)}${breakHtml(t)}
+   <div class="card"><h2>People & settlement</h2>${settleRows(c)}</div>
+   ${pl.length?'<h2 style="margin:6px 2px 10px">Places</h2>'+pl.map(p=>placeCard(p,false)).join(''):''}
+   <button class="btn alt" onclick="downloadPack()">⬇️ Download for offline</button>`;
+}
+function dateWiseHtml(t){
+  const g={}; t.expenses.forEach(e=>(g[e.date]=g[e.date]||[]).push(e));
+  const ds=Object.keys(g).sort(); if(!ds.length) return '';
+  return `<div class="card"><h2>Date-wise expenses</h2>`+ds.map(d=>`<div class="cat"><div class="row between"><b>📆 ${esc(fmtD(d))}</b><b>${inr(g[d].reduce((s,e)=>s+e.amt,0))}</b></div>`+
+    g[d].map(e=>`<div class="row between muted" style="margin-top:4px"><span>${tcat(e).icon} ${esc(eName(e))}${e.note?' · '+esc(e.note):''}</span><span>${inr(e.amt)}</span></div>`).join('')+'</div>').join('')+'</div>';
+}
+
+/* --- Share link --- */
+const shareUrl=t=>location.origin+location.pathname+'?v='+t.shareId;
+function linkCard(t){
+  if(!CLOUD) return `<div class="card"><h2>View-only link</h2><p class="muted" style="margin:0">Set up cloud login (Firebase) to share a live view-only link with the group.</p></div>`;
+  if(!t.shareId) return `<div class="card"><h2>Share with the group</h2><p class="muted" style="margin-top:0">Create one link for everyone in the trip. They can see the live expenses but cannot edit anything.</p><button class="btn" onclick="startShare()">Create view-only link</button></div>`;
+  const u=shareUrl(t);
+  return `<div class="card"><h2>Group view-only link</h2><input readonly value="${esc(u)}" onclick="this.select()">
+   <a class="wa" target="_blank" rel="noopener" href="https://wa.me/?text=${encodeURIComponent('🧳 '+t.name+' – live expenses (view only):\n'+u)}">💬 Send link on WhatsApp</a>
+   <button class="btn alt" onclick="copyLink()">Copy link</button><button class="btn alt danger" onclick="stopShare()">Stop sharing</button>
+   <p class="disc">Anyone with this link can see totals, expenses and names, but not phone numbers. It updates live.</p></div>`;
+}
+function startShare(){ const t=getTrip(); t.shareId=[...crypto.getRandomValues(new Uint8Array(12))].map(b=>b.toString(36).padStart(2,'0')).join(''); save(); render(); toast('Link created'); }
+function stopShare(){ if(!confirm('Stop sharing? The old link will stop working.')) return; const t=getTrip(); if(window.FB) FB.delShared(t.shareId).catch(()=>{}); delete t.shareId; save(); render(); }
+function copyLink(){ const t=getTrip(); if(navigator.clipboard) navigator.clipboard.writeText(shareUrl(t)).then(()=>toast('Link copied'),()=>toast('Could not copy')); }
+
+/* --- Places & Google Maps --- */
+const PTYPES={stay:['🏨','Stay'],food:['🍴','Food'],sight:['📍','Sightseeing'],other:['📌','Other']};
+const mapQ=p=>p.lat? p.lat+','+p.lng : ((p.name||'')+' '+(p.address||'')).trim();
+const mapUrl=p=>'https://www.google.com/maps/search/?api=1&query='+encodeURIComponent(mapQ(p));
+const dirUrl=p=>'https://www.google.com/maps/dir/?api=1&destination='+encodeURIComponent(mapQ(p));
+function placeCard(p,edit){
+  const ty=PTYPES[p.type]||PTYPES.other;
+  return `<div class="card"><div class="row"><div class="dot" style="background:var(--green);font-size:18px">${ty[0]}</div>
+   <div class="grow"><div style="font-weight:800">${esc(p.name)}</div><div class="s muted">${ty[1]}${p.date?' · '+esc(fmtD(p.date)):''}</div></div>${edit?`<button class="del" onclick="delPlace(${p.id})" aria-label="Delete">✕</button>`:''}</div>
+   ${p.address?`<div style="margin-top:8px">📍 ${esc(p.address)}</div>`:''}${p.phone?`<div>📞 <a href="tel:${esc(p.phone)}">${esc(p.phone)}</a></div>`:''}${p.notes?`<div class="muted">📝 ${esc(p.notes)}</div>`:''}
+   <div class="row" style="margin-top:10px"><a class="wa alt grow" style="margin:0" target="_blank" rel="noopener" href="${mapUrl(p)}">🗺️ Open map</a><a class="wa alt grow" style="margin:0" target="_blank" rel="noopener" href="${dirUrl(p)}">🧭 Directions</a></div>
+   <button class="btn small alt" style="margin-top:10px" onclick="showMap(${p.id})">Show map here</button><div id="pm${p.id}"></div></div>`;
+}
+function showMap(id){
+  if(!navigator.onLine){ toast('Map needs internet. Use "Open map" or the offline pack.',3000); return; }
+  const t=VIEW? shared : getTrip(), p=(t.places||[]).find(x=>x.id===id), box=$('#pm'+id); if(!p||!box) return;
+  box.innerHTML=`<iframe loading="lazy" title="Map" style="width:100%;height:230px;border:0;border-radius:12px;margin-top:10px" src="https://maps.google.com/maps?q=${encodeURIComponent(mapQ(p))}&output=embed"></iframe>`;
+}
+function tPlaceTab(t){
+  const done=t.status==='done', pl=(t.places||[]);
+  const form=`<div class="card"><h2>Add a place</h2>
+   <label for="ptype">Type</label><select id="ptype">${Object.entries(PTYPES).map(([k,v])=>`<option value="${k}">${v[0]} ${v[1]}</option>`).join('')}</select>
+   <label for="pname">Name</label><input id="pname" type="text" maxlength="50" placeholder="e.g. Hotel Green Valley">
+   <label for="paddr">Address / area</label><input id="paddr" type="text" maxlength="120" placeholder="e.g. Main Road, Munnar">
+   <div class="grid2"><div><label for="pdate">Date</label><input id="pdate" type="date" value="${esc(t.start||todayStr())}"></div><div><label for="pphone">Phone</label><input id="pphone" type="tel" maxlength="16" placeholder="Booking number"></div></div>
+   <label for="pnotes">Notes (booking ID, check-in time…)</label><input id="pnotes" type="text" maxlength="80">
+   <button class="btn alt" type="button" onclick="pinHere()">📍 Pin my current location</button><div class="muted" id="pinst">${pinLL?'Location pinned ✓':''}</div>
+   <button class="btn" onclick="addPlace()">Add place</button></div>`;
+  return (done?'':form)+(pl.length? pl.map(p=>placeCard(p,!done)).join('')+`<button class="btn" onclick="downloadPack()">⬇️ Download offline pack</button>
+    <p class="disc">The pack is a file with all places, phone numbers and map links, saved on your phone. For maps without internet, open the area in the Google Maps app → profile picture → Offline maps → Select your own map.</p>` : `<div class="card empty">No places yet. Add your stay, restaurants and sights.</div>`);
+}
+function pinHere(){
+  if(!navigator.geolocation){ toast('Location not supported'); return; }
+  navigator.geolocation.getCurrentPosition(p=>{ pinLL=[+p.coords.latitude.toFixed(6),+p.coords.longitude.toFixed(6)]; const e=$('#pinst'); if(e) e.textContent='Location pinned ✓'; },()=>toast('Could not get location',2500),{enableHighAccuracy:true,timeout:15000});
+}
+function addPlace(){
+  const t=getTrip(); const name=$('#pname').value.trim(); if(!name){ toast('Enter the place name'); return; }
+  t.places=t.places||[];
+  t.places.push({id:uid(),type:$('#ptype').value,name,address:$('#paddr').value.trim(),date:$('#pdate').value,phone:$('#pphone').value.trim(),notes:$('#pnotes').value.trim(),lat:pinLL?pinLL[0]:undefined,lng:pinLL?pinLL[1]:undefined});
+  pinLL=null; save(); render(); toast('Place added');
+}
+function delPlace(id){ if(!confirm('Delete this place?')) return; const t=getTrip(); t.places=t.places.filter(p=>p.id!==id); save(); render(); }
+function downloadPack(){
+  const t=VIEW? shared : getTrip(); if(!t) return; const c=tCalc(t), H=esc, g={};
+  t.expenses.forEach(e=>(g[e.date]=g[e.date]||[]).push(e));
+  const pl=(t.places||[]).map(p=>`<div class="b"><b>${(PTYPES[p.type]||PTYPES.other)[0]} ${H(p.name)}</b>${p.date?' · '+H(fmtD(p.date)):''}<br>${p.address?'📍 '+H(p.address)+'<br>':''}${p.phone?'📞 '+H(p.phone)+'<br>':''}${p.notes?'📝 '+H(p.notes)+'<br>':''}${p.lat?'GPS: '+p.lat+', '+p.lng+'<br>':''}<a href="${mapUrl(p)}">Open in Google Maps</a></div>`).join('');
+  const ex=Object.keys(g).sort().map(d=>`<div class="b"><b>${H(fmtD(d))}</b> – ${inr(g[d].reduce((s,e)=>s+e.amt,0))}<br>${g[d].map(e=>H(eName(e))+(e.note?' ('+H(e.note)+')':'')+': '+inr(e.amt)).join('<br>')}</div>`).join('');
+  const ppl=t.members.map(m=>`<div>${H(m.name)}${m.phone?' – '+H(m.phone):''}</div>`).join('');
+  const html=`<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${H(t.name)} – offline pack</title><style>body{font-family:system-ui,sans-serif;max-width:640px;margin:auto;padding:14px;line-height:1.5}.b{border:1px solid #bbb;border-radius:12px;padding:10px;margin:10px 0}h1{font-size:21px}</style></head><body><h1>🧳 ${H(t.name)}</h1><p>${H(fmtD(t.start))}${t.end?' to '+H(fmtD(t.end)):''}<br>Saved on ${H(new Date().toLocaleString())}</p><h2>Places</h2>${pl||'<p>No places added.</p>'}<h2>People</h2>${ppl}<h2>Expenses so far</h2>${ex||'<p>None yet.</p>'}<p><b>Collected ${inr(c.collected)} · Spent ${inr(c.spent)} · Balance ${inr(c.balance)}</b></p></body></html>`;
+  const a=document.createElement('a'); a.href=URL.createObjectURL(new Blob([html],{type:'text/html'})); a.download=(t.name||'trip').replace(/[^\w-]+/g,'-')+'-offline.html'; a.click();
+  setTimeout(()=>URL.revokeObjectURL(a.href),1500); toast('Offline pack downloaded');
+}
+
+/* --- Excel / CSV import --- */
+function importCard(){
+  return `<div class="card"><h2>Import from Excel / CSV</h2><p class="muted" style="margin-top:0">Upload a sheet with the columns <b>Name, Amount, Phone</b> to add everyone at once.</p>
+   <div class="row"><button class="btn small grow" onclick="$('#xl').click()">Choose file</button><button class="btn small alt grow" onclick="sampleXlsx()">Sample file</button></div>
+   <input id="xl" type="file" accept=".xlsx,.xls,.csv" style="display:none" onchange="importSheet(this.files[0]);this.value=''"></div>`;
+}
+function sampleXlsx(){
+  if(typeof XLSX==='undefined'){ toast('Excel reader not loaded. Check internet.',3000); return; }
+  const wb=XLSX.utils.book_new(); XLSX.utils.book_append_sheet(wb,XLSX.utils.aoa_to_sheet([['Name','Amount','Phone'],['Ravi',2000,'9876543210'],['Anu',1500,'9876501234']]),'Members');
+  XLSX.writeFile(wb,'trip-members-sample.xlsx');
+}
+function importSheet(f){
+  if(!f) return; const t=getTrip();
+  if(typeof XLSX==='undefined'){ toast('Excel reader not loaded. Connect to internet and refresh.',3000); return; }
+  const r=new FileReader();
+  r.onload=e=>{ try{
+    const wb=XLSX.read(new Uint8Array(e.target.result),{type:'array'});
+    const rows=XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]],{header:1,defval:''});
+    const h=rows[0].map(x=>String(x).toLowerCase().trim()), find=ks=>h.findIndex(x=>ks.some(k=>x.includes(k)));
+    const n=find(['name','user','member','person']), a=find(['amount','contribution','paid','money']), p=find(['phone','mobile','whatsapp','number','contact']);
+    let ix={n:0,a:1,p:2}, start=0; if(n>=0||a>=0||p>=0){ ix={n:n>=0?n:0,a:a>=0?a:1,p:p>=0?p:2}; start=1; }
+    let add=0,upd=0;
+    rows.slice(start).forEach(row=>{
+      const name=String(row[ix.n]||'').trim(); if(!name) return;
+      const amt=parseFloat(String(row[ix.a]).replace(/[^\d.]/g,''))||0, ph=String(row[ix.p]||'').replace(/[^\d+]/g,'');
+      let m=t.members.find(x=>x.name.toLowerCase()===name.toLowerCase()||(ph&&waNum(x.phone)===waNum(ph)));
+      if(m){ upd++; if(!m.phone&&ph) m.phone=ph; } else { m={id:uid(),name,phone:ph,contribs:[]}; t.members.push(m); add++; }
+      if(amt>0) m.contribs.push({id:uid(),amt,date:todayStr()});
+    });
+    save(); render(); toast(add+' people added, '+upd+' updated',3200);
+  }catch(err){ toast('Could not read the file',3000); } };
+  r.readAsArrayBuffer(f);
+}
+
 applyTheme(currentTheme());
+if('serviceWorker' in navigator && location.protocol.indexOf('http')===0) navigator.serviceWorker.register('sw.js').catch(()=>{});
 render();
 </script>
+<script type="module">
+try{
+  const B='https://www.gstatic.com/firebasejs/10.12.2/';
+  const [A,Au,F]=await Promise.all([import(B+'firebase-app.js'),import(B+'firebase-auth.js'),import(B+'firebase-firestore.js')]);
+  const cfg=window.FIREBASE_CONFIG; if(!cfg||/PASTE/.test(cfg.apiKey)) throw new Error('Firebase is not configured');
+  const app=A.initializeApp(cfg), auth=Au.getAuth(app); let db;
+  try{ db=F.initializeFirestore(app,{localCache:F.persistentLocalCache({tabManager:F.persistentMultipleTabManager()})}); }catch(e){ db=F.getFirestore(app); }
+  const em=u=>u+'@tripplanner.app';
+  window.FB={
+    signUp:(u,p)=>Au.createUserWithEmailAndPassword(auth,em(u),p),
+    signIn:(u,p)=>Au.signInWithEmailAndPassword(auth,em(u),p),
+    signOut:()=>Au.signOut(auth),
+    onAuth:cb=>Au.onAuthStateChanged(auth,cb),
+    saveTrip:(uid,t)=>F.setDoc(F.doc(db,'trips',String(t.id)),{ownerId:uid,json:JSON.stringify(t),updated:Date.now()}),
+    delTrip:id=>F.deleteDoc(F.doc(db,'trips',String(id))),
+    onTrips:(uid,cb)=>F.onSnapshot(F.query(F.collection(db,'trips'),F.where('ownerId','==',uid)),cb),
+    saveShared:(uid,id,t)=>F.setDoc(F.doc(db,'shared',id),{ownerId:uid,json:JSON.stringify(t),updated:Date.now()}),
+    delShared:id=>F.deleteDoc(F.doc(db,'shared',id)),
+    onShared:(id,cb,err)=>F.onSnapshot(F.doc(db,'shared',id),cb,err)
+  };
+}catch(e){ window.FB_ERR=(e&&e.message)||'error'; }
+window.dispatchEvent(new Event('fbready'));
+</script>
+
 </body>
 </html>
