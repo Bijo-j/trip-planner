@@ -561,19 +561,37 @@ function copyLink(){ const t=getTrip(); if(navigator.clipboard) navigator.clipbo
 const PTYPES={stay:['🏨','Stay'],food:['🍴','Food'],sight:['📍','Sightseeing'],other:['📌','Other']};
 const mapQ=p=>p.lat? p.lat+','+p.lng : ((p.name||'')+' '+(p.address||'')).trim();
 const mapUrl=p=>'https://www.google.com/maps/search/?api=1&query='+encodeURIComponent(mapQ(p));
-const dirUrl=p=>'https://www.google.com/maps/dir/?api=1&destination='+encodeURIComponent(mapQ(p));
+const dirUrl=(p,o,m)=>'https://www.google.com/maps/dir/?api=1&destination='+encodeURIComponent(mapQ(p))+(o?'&origin='+encodeURIComponent(o):'')+'&travelmode='+(m||'driving');
 function placeCard(p,edit){
   const ty=PTYPES[p.type]||PTYPES.other;
   return `<div class="card"><div class="row"><div class="dot" style="background:var(--green);font-size:18px">${ty[0]}</div>
    <div class="grow"><div style="font-weight:800">${esc(p.name)}</div><div class="s muted">${ty[1]}${p.date?' · '+esc(fmtD(p.date)):''}</div></div>${edit?`<button class="del" onclick="delPlace(${p.id})" aria-label="Delete">✕</button>`:''}</div>
    ${p.address?`<div style="margin-top:8px">📍 ${esc(p.address)}</div>`:''}${p.phone?`<div>📞 <a href="tel:${esc(p.phone)}">${esc(p.phone)}</a></div>`:''}${p.notes?`<div class="muted">📝 ${esc(p.notes)}</div>`:''}
-   <div class="row" style="margin-top:10px"><a class="wa alt grow" style="margin:0" target="_blank" rel="noopener" href="${mapUrl(p)}">🗺️ Open map</a><a class="wa alt grow" style="margin:0" target="_blank" rel="noopener" href="${dirUrl(p)}">🧭 Directions</a></div>
-   <button class="btn small alt" style="margin-top:10px" onclick="showMap(${p.id})">Show map here</button><div id="pm${p.id}"></div></div>`;
+   <a class="wa alt" style="margin-top:10px" target="_blank" rel="noopener" href="${mapUrl(p)}">🗺️ Open in Google Maps</a>
+   <label for="ps${p.id}">Directions from (empty = my current location)</label><input id="ps${p.id}" type="text" maxlength="80" placeholder="e.g. Cherthala bus stand">
+   <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin-top:10px"><button class="btn small alt" style="width:100%" onclick="goDir(${p.id},'driving')">🚗 Drive</button><button class="btn small alt" style="width:100%" onclick="goDir(${p.id},'walking')">🚶 Walk</button><button class="btn small alt" style="width:100%" onclick="goDir(${p.id},'transit')">🚌 Bus</button></div>
+   <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:8px"><button class="btn small" style="width:100%" onclick="showRoute(${p.id})">Show route here</button><button class="btn small alt" style="width:100%" onclick="showMap(${p.id})">Show place only</button></div>
+   <div id="pm${p.id}"></div></div>`;
 }
 function showMap(id){
   if(!navigator.onLine){ toast('Map needs internet. Use "Open map" or the offline pack.',3000); return; }
   const t=VIEW? shared : getTrip(), p=(t.places||[]).find(x=>x.id===id), box=$('#pm'+id); if(!p||!box) return;
   box.innerHTML=`<iframe loading="lazy" title="Map" style="width:100%;height:230px;border:0;border-radius:12px;margin-top:10px" src="https://maps.google.com/maps?q=${encodeURIComponent(mapQ(p))}&output=embed"></iframe>`;
+}
+const placeById=id=>((VIEW? shared : getTrip())||{places:[]}).places.find(x=>x.id===id);
+function goDir(id,mode){
+  const p=placeById(id); if(!p) return;
+  const o=($('#ps'+id).value||'').trim();
+  window.open(dirUrl(p,o,mode),'_blank','noopener');
+}
+function showRoute(id){
+  const p=placeById(id), box=$('#pm'+id), o=($('#ps'+id).value||'').trim(); if(!p||!box) return;
+  if(!navigator.onLine){ toast('Route needs internet. Use the Drive / Walk buttons when you have network.',3500); return; }
+  const draw=origin=>{ box.innerHTML=`<iframe loading="lazy" title="Route" style="width:100%;height:300px;border:0;border-radius:12px;margin-top:10px" src="https://maps.google.com/maps?saddr=${encodeURIComponent(origin)}&daddr=${encodeURIComponent(mapQ(p))}&output=embed"></iframe><p class="disc">If the route does not appear here, use the Drive / Walk / Bus buttons to open it in Google Maps.</p>`; };
+  if(o){ draw(o); return; }
+  if(!navigator.geolocation){ toast('Type a starting place first',3000); return; }
+  toast('Getting your location…',2000);
+  navigator.geolocation.getCurrentPosition(g=>draw(g.coords.latitude+','+g.coords.longitude),()=>toast('Allow location access, or type a starting place',3500),{enableHighAccuracy:true,timeout:15000});
 }
 function tPlaceTab(t){
   const done=t.status==='done', pl=(t.places||[]);
@@ -584,6 +602,7 @@ function tPlaceTab(t){
    <div class="grid2"><div><label for="pdate">Date</label><input id="pdate" type="date" value="${esc(t.start||todayStr())}"></div><div><label for="pphone">Phone</label><input id="pphone" type="tel" maxlength="16" placeholder="Booking number"></div></div>
    <label for="pnotes">Notes (booking ID, check-in time…)</label><input id="pnotes" type="text" maxlength="80">
    <button class="btn alt" type="button" onclick="pinHere()">📍 Pin my current location</button><div class="muted" id="pinst">${pinLL?'Location pinned ✓':''}</div>
+   <p class="disc">For correct directions, include the town in the address, or tap the pin button while you are at the place.</p>
    <button class="btn" onclick="addPlace()">Add place</button></div>`;
   return (done?'':form)+(pl.length? pl.map(p=>placeCard(p,!done)).join('')+`<button class="btn" onclick="downloadPack()">⬇️ Download offline pack</button>
     <p class="disc">The pack is a file with all places, phone numbers and map links, saved on your phone. For maps without internet, open the area in the Google Maps app → profile picture → Offline maps → Select your own map.</p>` : `<div class="card empty">No places yet. Add your stay, restaurants and sights.</div>`);
@@ -602,7 +621,7 @@ function delPlace(id){ if(!confirm('Delete this place?')) return; const t=getTri
 function downloadPack(){
   const t=VIEW? shared : getTrip(); if(!t) return; const c=tCalc(t), H=esc, g={};
   t.expenses.forEach(e=>(g[e.date]=g[e.date]||[]).push(e));
-  const pl=(t.places||[]).map(p=>`<div class="b"><b>${(PTYPES[p.type]||PTYPES.other)[0]} ${H(p.name)}</b>${p.date?' · '+H(fmtD(p.date)):''}<br>${p.address?'📍 '+H(p.address)+'<br>':''}${p.phone?'📞 '+H(p.phone)+'<br>':''}${p.notes?'📝 '+H(p.notes)+'<br>':''}${p.lat?'GPS: '+p.lat+', '+p.lng+'<br>':''}<a href="${mapUrl(p)}">Open in Google Maps</a></div>`).join('');
+  const pl=(t.places||[]).map(p=>`<div class="b"><b>${(PTYPES[p.type]||PTYPES.other)[0]} ${H(p.name)}</b>${p.date?' · '+H(fmtD(p.date)):''}<br>${p.address?'📍 '+H(p.address)+'<br>':''}${p.phone?'📞 '+H(p.phone)+'<br>':''}${p.notes?'📝 '+H(p.notes)+'<br>':''}${p.lat?'GPS: '+p.lat+', '+p.lng+'<br>':''}<a href="${mapUrl(p)}">Open in Google Maps</a> · <a href="${dirUrl(p)}">Directions</a></div>`).join('');
   const ex=Object.keys(g).sort().map(d=>`<div class="b"><b>${H(fmtD(d))}</b> – ${inr(g[d].reduce((s,e)=>s+e.amt,0))}<br>${g[d].map(e=>H(eName(e))+(e.note?' ('+H(e.note)+')':'')+': '+inr(e.amt)).join('<br>')}</div>`).join('');
   const ppl=t.members.map(m=>`<div>${H(m.name)}${m.phone?' – '+H(m.phone):''}</div>`).join('');
   const html=`<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${H(t.name)} – offline pack</title><style>body{font-family:system-ui,sans-serif;max-width:640px;margin:auto;padding:14px;line-height:1.5}.b{border:1px solid #bbb;border-radius:12px;padding:10px;margin:10px 0}h1{font-size:21px}</style></head><body><h1>🧳 ${H(t.name)}</h1><p>${H(fmtD(t.start))}${t.end?' to '+H(fmtD(t.end)):''}<br>Saved on ${H(new Date().toLocaleString())}</p><h2>Places</h2>${pl||'<p>No places added.</p>'}<h2>People</h2>${ppl}<h2>Expenses so far</h2>${ex||'<p>None yet.</p>'}<p><b>Collected ${inr(c.collected)} · Spent ${inr(c.spent)} · Balance ${inr(c.balance)}</b></p></body></html>`;
